@@ -5,7 +5,6 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -31,12 +30,24 @@ function save() {
   }, 100);
 }
 
-function newCode() {
-  for (let i = 0; i < 100; i++) {
-    const code = String(crypto.randomInt(1000000, 10000000)); // 7 digits
-    if (!store.codes[code]) return code;
+// Sequential codes starting from 1 (1, 2, 3, ...). Legacy random
+// 7-digit codes (>= 1000000) already in storage keep working untouched;
+// counting resumes after the highest sequential code found.
+function initNextCode() {
+  let next = Number.isInteger(store.nextCode) && store.nextCode >= 1 ? store.nextCode : 1;
+  for (const code of Object.keys(store.codes)) {
+    const n = Number(code);
+    if (Number.isInteger(n) && n >= 1 && n < 1000000 && n >= next) next = n + 1;
   }
-  throw new Error('could not allocate code');
+  store.nextCode = next;
+}
+initNextCode();
+
+function newCode() {
+  let n = store.nextCode;
+  while (store.codes[String(n)]) n++;
+  store.nextCode = n + 1;
+  return String(n);
 }
 
 // ---------- helpers ----------
@@ -115,14 +126,14 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const apiMatch = pathname.match(/^\/api\/codes\/(\d{4,10})$/);
+  const apiMatch = pathname.match(/^\/api\/codes\/(\d{1,10})$/);
   if (apiMatch && req.method === 'GET') {
     const entry = store.codes[apiMatch[1]];
     if (!entry) return sendJson(res, 404, { error: 'not_found', message: 'Code not found.' });
     return sendJson(res, 200, { code: apiMatch[1], url: entry.url });
   }
 
-  const redirectMatch = pathname.match(/^\/(\d{4,10})$/);
+  const redirectMatch = pathname.match(/^\/(\d{1,10})$/);
   if (redirectMatch && req.method === 'GET') {
     const entry = store.codes[redirectMatch[1]];
     if (!entry) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Code not found / الكود غير موجود'); }
