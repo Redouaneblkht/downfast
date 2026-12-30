@@ -3,12 +3,19 @@
 // GET  /api/codes/:code -> {code, url}
 // GET  /:code           -> 302 redirect to the stored URL
 //
-// Persistent storage (required on Render's free plan, whose local
-// filesystem is wiped on every redeploy, restart or spin-down):
-// set GITHUB_TOKEN (fine-grained, Contents read/write on this repo only)
-// and the codes are stored as data/codes.json in GITHUB_REPO via the
-// GitHub Contents API. A code is only issued after it has been saved.
-// Without a token it falls back to a local file (development only).
+// Persistent storage: Firebase Firestore (project ibo-plus-f8fb6,
+// collection downfast_codes) via the Firestore REST API. No secret or
+// token is needed in code or environment: the project id is public
+// configuration, and access is governed by Firestore security rules
+// (see firestore.rules — the downfast_codes block must be merged into
+// the project's rules and published before codes can be saved).
+//
+// Each code is one Firestore document whose id IS the code ("1", "2",
+// ...), with fields {code, url, createdAt}. Creating a document with a
+// taken id fails with 409, so a number can never be handed to two
+// links; a code is only issued after Firestore has saved it. This
+// survives Render free-plan restarts/redeploys, whose local disk is
+// wiped. Set DOWNFAST_STORAGE=local only for offline development.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -19,18 +26,19 @@ const DATA_FILE = path.join(DATA_DIR, 'codes.json');
 const INDEX_FILE = path.join(__dirname, 'public', 'index.html');
 const MAX_URL_LENGTH = 2048;
 
-const GH_TOKEN = process.env.GITHUB_TOKEN || '';
-const GH_REPO = process.env.GITHUB_REPO || 'Redouaneblkht/downfast';
-const GH_BRANCH = process.env.GITHUB_BRANCH || 'main';
-const GH_PATH = process.env.GITHUB_DATA_PATH || 'data/codes.json';
-const GH_API = (process.env.GITHUB_API_BASE || 'https://api.github.com').replace(/\/$/, '');
-const USE_GITHUB = Boolean(GH_TOKEN);
+const FB_PROJECT = process.env.FIREBASE_PROJECT_ID || 'ibo-plus-f8fb6';
+const FB_COLLECTION = process.env.FIRESTORE_COLLECTION || 'downfast_codes';
+const FB_API = (process.env.FIRESTORE_API_BASE || 'https://firestore.googleapis.com/v1').replace(/\/$/, '');
+const USE_FIRESTORE = (process.env.DOWNFAST_STORAGE || 'firestore') !== 'local';
+const FB_DOCS = `${FB_API}/projects/${encodeURIComponent(FB_PROJECT)}` +
+  `/databases/(default)/documents/${encodeURIComponent(FB_COLLECTION)}`;
 
 // ---------- storage ----------
 let store = { codes: {}, byUrl: {}, nextCode: 1 };
-let ghSha = null;          // sha of data/codes.json in the repo, if it exists
-let storageReady = !USE_GITHUB;
+let storageReady = !USE_FIRESTORE;
 let storageError = null;
+let lastSaveError = null;   // last Firestore save failure (status + message, no secrets exist)
+let writePermission = null; // null until a save succeeds (true) or is refused (false)
 
 function normalize(raw) {
   if (raw && raw.codes && raw.byUrl) {
@@ -48,77 +56,11 @@ function loadLocal() {
   initNextCode();
 }
 
-async function ghRequest(method, body) {
-  const res = await fetch(
-    `${GH_API}/repos/${GH_REPO}/contents/${GH_PATH}` +
-      (method === 'GET' ? `?ref=${encodeURIComponent(GH_BRANCH)}` : ''),
-    {
-      method,
-      headers: {
-        Authorization: `Bearer ${GH_TOKEN}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'Content-Type': 'application/json',
-        'User-Agent': 'DownFast',
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    }
-  );
-  const text = await res.text();
-  let data = null;
-  try { data = JSON.parse(text); } catch (_) {}
-  return { status: res.status, data };
-}
-
-async function loadFromGitHub() {
-  const { status, data } = await ghRequest('GET');
-  if (status === 404) { ghSha = null; initNextCode(); return; } // no codes yet
-  if (status !== 200 || !data || !data.content) {
-    throw new Error(`GitHub load failed: HTTP ${status}`);
-  }
-  ghSha = data.sha;
-  const raw = JSON.parse(Buffer.from(data.content, 'base64').toString('utf8'));
-  if (!normalize(raw)) throw new Error('GitHub codes file is malformed');
-}
-
-// Saves are queued so two creations can never race on the file sha.
-let saveQueue = Promise.resolve();
-function save() {
-  const run = async () => {
-    if (!USE_GITHUB) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      const tmp = DATA_FILE + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(store, null, 2));
-      fs.renameSync(tmp, DATA_FILE);
-      return;
-    }
-    const body = {
-      message: `DownFast: save codes (next ${store.nextCode})`,
-      content: Buffer.from(JSON.stringify(store, null, 2)).toString('base64'),
-      branch: GH_BRANCH,
-    };
-    if (ghSha) body.sha = ghSha;
-    let { status, data } = await ghRequest('PUT', body);
-    if (status === 409 || status === 422) {
-      // Someone else updated the file: reload, merge, retry once.
-      const before = JSON.parse(JSON.stringify(store));
-      await loadFromGitHub();
-      for (const [code, entry] of Object.entries(before.codes)) {
-        if (!store.codes[code]) store.codes[code] = entry;
-        if (!store.byUrl[entry.url]) store.byUrl[entry.url] = code;
-      }
-      initNextCode();
-      body.content = Buffer.from(JSON.stringify(store, null, 2)).toString('base64');
-      if (ghSha) body.sha = ghSha; else delete body.sha;
-      ({ status, data } = await ghRequest('PUT', body));
-    }
-    if (status !== 200 && status !== 201) {
-      throw new Error(`GitHub save failed: HTTP ${status}`);
-    }
-    ghSha = data && data.content ? data.content.sha : ghSha;
-  };
-  saveQueue = saveQueue.then(run, run);
-  return saveQueue;
+function saveLocal() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmp = DATA_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(store, null, 2));
+  fs.renameSync(tmp, DATA_FILE);
 }
 
 // Sequential codes starting from 1 (1, 2, 3, ...). Legacy random
@@ -133,11 +75,168 @@ function initNextCode() {
   store.nextCode = next;
 }
 
-function newCode() {
-  let n = store.nextCode;
-  while (store.codes[String(n)]) n++;
-  store.nextCode = n + 1;
-  return String(n);
+function remember(code, url, createdAt) {
+  store.codes[code] = { url, createdAt: createdAt || null, hits: 0 };
+  if (!store.byUrl[url]) store.byUrl[url] = code;
+}
+
+// ---------- Firestore REST ----------
+async function fsRequest(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch (_) {}
+  return { status: res.status, data };
+}
+
+function fsError(action, status, data) {
+  const msg = data && data.error && data.error.message ? data.error.message : '';
+  const hint = status === 403
+    ? ' — publish the downfast_codes block from firestore.rules in the Firebase console'
+    : status === 404 ? ' — check the Firebase project id and that Firestore is enabled'
+    : '';
+  return new Error(`Firestore ${action} failed: HTTP ${status}${msg ? ` (${msg})` : ''}${hint}`);
+}
+
+function parseDoc(doc) {
+  if (!doc || !doc.name || !doc.fields) return null;
+  const code = doc.name.split('/').pop();
+  const url = doc.fields.url && doc.fields.url.stringValue;
+  if (!/^\d{1,10}$/.test(code) || typeof url !== 'string' || !url) return null;
+  const createdAt = doc.fields.createdAt && doc.fields.createdAt.timestampValue;
+  return { code, url, createdAt: createdAt || null };
+}
+
+async function loadFromFirestore() {
+  const fresh = { codes: {}, byUrl: {}, nextCode: 1 };
+  let pageToken = '';
+  do {
+    const q = `?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+    const { status, data } = await fsRequest('GET', FB_DOCS + q);
+    if (status !== 200) throw fsError('load', status, data);
+    for (const doc of (data && data.documents) || []) {
+      const entry = parseDoc(doc);
+      if (!entry) continue;
+      fresh.codes[entry.code] = { url: entry.url, createdAt: entry.createdAt, hits: 0 };
+      if (!fresh.byUrl[entry.url]) fresh.byUrl[entry.url] = entry.code;
+    }
+    pageToken = (data && data.nextPageToken) || '';
+  } while (pageToken);
+  store = fresh;
+  initNextCode();
+}
+
+// Load once at startup; if that failed (e.g. rules not published yet),
+// retry on the next creation so publishing the rules heals the server
+// without a restart.
+let loadInFlight = null;
+function ensureStorage() {
+  if (!USE_FIRESTORE || storageReady) return Promise.resolve(storageReady);
+  if (!loadInFlight) {
+    loadInFlight = loadFromFirestore()
+      .then(() => { storageReady = true; storageError = null; return true; })
+      .catch(err => { storageError = err.message; console.error('DownFast storage load failed:', err.message); return false; })
+      .finally(() => { loadInFlight = null; });
+  }
+  return loadInFlight;
+}
+
+// Create document downfast_codes/<code>. Returns 'created', or the
+// existing entry if that number is already taken (409).
+async function createInFirestore(code, url) {
+  const body = {
+    fields: {
+      code: { integerValue: String(code) },
+      url: { stringValue: url },
+      createdAt: { timestampValue: new Date().toISOString() },
+    },
+  };
+  let { status, data } = await fsRequest(
+    'POST', `${FB_DOCS}?documentId=${encodeURIComponent(code)}`, body);
+  if (status >= 500) { // transient: one retry; permission errors are not retried
+    await new Promise(r => setTimeout(r, 1500));
+    ({ status, data } = await fsRequest(
+      'POST', `${FB_DOCS}?documentId=${encodeURIComponent(code)}`, body));
+  }
+  if (status === 200) { writePermission = true; lastSaveError = null; return 'created'; }
+  if (status === 409) {
+    const existing = await fetchFromFirestore(code);
+    if (existing) return existing;
+    throw fsError('create', status, data);
+  }
+  if (status === 403) writePermission = false;
+  const err = fsError('create', status, data);
+  lastSaveError = err.message;
+  throw err;
+}
+
+async function fetchFromFirestore(code) {
+  const { status, data } = await fsRequest('GET', `${FB_DOCS}/${encodeURIComponent(code)}`);
+  if (status === 404) return null;
+  if (status !== 200) throw fsError('get', status, data);
+  return parseDoc(data);
+}
+
+// Creations are serialized in-process so the same URL submitted twice
+// at once still gets one code, and numbers are allocated in order.
+let createQueue = Promise.resolve();
+function createCode(target) {
+  const run = async () => {
+    const known = store.byUrl[target];
+    if (known) return known;
+    if (!USE_FIRESTORE) {
+      let n = store.nextCode;
+      while (store.codes[String(n)]) n++;
+      const code = String(n);
+      remember(code, target, new Date().toISOString());
+      store.nextCode = n + 1;
+      saveLocal();
+      return code;
+    }
+    let candidate = store.nextCode;
+    for (let attempt = 0; attempt < 1000; attempt++) {
+      while (store.codes[String(candidate)]) candidate++;
+      const code = String(candidate);
+      const result = await createInFirestore(code, target);
+      if (result === 'created') {
+        remember(code, target, new Date().toISOString());
+        store.nextCode = candidate + 1;
+        return code;
+      }
+      // Number already taken in Firestore (e.g. created by another
+      // instance): cache it, adopt it if it is this same URL, else
+      // move on to the next number. A failed save above throws before
+      // nextCode moves, so no number is burned.
+      remember(result.code, result.url, result.createdAt);
+      if (result.url === target) { initNextCode(); return result.code; }
+      candidate++;
+      store.nextCode = candidate;
+    }
+    throw new Error('Firestore create failed: too many code conflicts');
+  };
+  const result = createQueue.then(run, run);
+  createQueue = result.catch(() => {});
+  return result;
+}
+
+async function lookup(code) {
+  const cached = store.codes[code];
+  if (cached) return cached;
+  if (!USE_FIRESTORE) return null;
+  try {
+    const entry = await fetchFromFirestore(code);
+    if (!entry) return null;
+    remember(entry.code, entry.url, entry.createdAt);
+    initNextCode();
+    return store.codes[code];
+  } catch (err) {
+    console.error('DownFast lookup failed:', err.message);
+    return null;
+  }
 }
 
 // ---------- helpers ----------
@@ -192,9 +291,15 @@ const server = http.createServer((req, res) => {
       ok: storageReady,
       codes: Object.keys(store.codes).length,
       nextCode: store.nextCode,
-      storage: USE_GITHUB ? 'github' : 'local-file',
-      persistent: USE_GITHUB && storageReady,
+      storage: USE_FIRESTORE ? 'firestore' : 'local-file',
+      persistent: USE_FIRESTORE && storageReady,
+      ...(USE_FIRESTORE ? {
+        firebaseProject: FB_PROJECT,
+        collection: FB_COLLECTION,
+        writePermission,
+      } : {}),
       ...(storageError ? { storageError } : {}),
+      ...(lastSaveError ? { lastSaveError } : {}),
     });
   }
 
@@ -210,27 +315,17 @@ const server = http.createServer((req, res) => {
       if (!target) return sendJson(res, 400, { error: 'invalid_url', message: 'Enter a valid http(s) download link.' });
       const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
       if (rateLimited(ip)) return sendJson(res, 429, { error: 'rate_limited', message: 'Too many codes created. Try again later.' });
-      if (!storageReady) {
+      if (!(await ensureStorage())) {
         // Never issue a code we cannot persist: it would vanish on the
         // next restart and its number could be handed to another link.
         return sendJson(res, 503, { error: 'storage_unavailable', message: 'Storage is unavailable, try again shortly.' });
       }
-
-      let code = store.byUrl[target];
-      const isNew = !code;
-      if (isNew) {
-        code = newCode();
-        store.codes[code] = { url: target, createdAt: new Date().toISOString(), hits: 0 };
-        store.byUrl[target] = code;
-        try {
-          await save();
-        } catch (err) {
-          delete store.codes[code];
-          delete store.byUrl[target];
-          initNextCode();
-          console.error('DownFast save failed:', err.message);
-          return sendJson(res, 503, { error: 'storage_unavailable', message: 'Could not save the code, try again shortly.' });
-        }
+      let code;
+      try {
+        code = await createCode(target);
+      } catch (err) {
+        console.error('DownFast save failed:', err.message);
+        return sendJson(res, 503, { error: 'storage_unavailable', message: 'Could not save the code, try again shortly.' });
       }
       const proto = req.headers['x-forwarded-proto'] || 'http';
       const host = req.headers.host || `localhost:${PORT}`;
@@ -241,41 +336,38 @@ const server = http.createServer((req, res) => {
 
   const apiMatch = pathname.match(/^\/api\/codes\/(\d{1,10})$/);
   if (apiMatch && req.method === 'GET') {
-    const entry = store.codes[apiMatch[1]];
-    if (!entry) return sendJson(res, 404, { error: 'not_found', message: 'Code not found.' });
-    return sendJson(res, 200, { code: apiMatch[1], url: entry.url });
+    lookup(apiMatch[1]).then(entry => {
+      if (!entry) return sendJson(res, 404, { error: 'not_found', message: 'Code not found.' });
+      return sendJson(res, 200, { code: apiMatch[1], url: entry.url });
+    });
+    return;
   }
 
   const redirectMatch = pathname.match(/^\/(\d{1,10})$/);
   if (redirectMatch && req.method === 'GET') {
-    const entry = store.codes[redirectMatch[1]];
-    if (!entry) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Code not found / الكود غير موجود'); }
-    entry.hits = (entry.hits || 0) + 1; // in memory only: no commit per download
-    res.writeHead(302, { Location: entry.url });
-    return res.end();
+    lookup(redirectMatch[1]).then(entry => {
+      if (!entry) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Code not found / الكود غير موجود'); }
+      entry.hits = (entry.hits || 0) + 1; // in memory only: no write per download
+      res.writeHead(302, { Location: entry.url });
+      return res.end();
+    });
+    return;
   }
 
   return sendJson(res, 404, { error: 'not_found' });
 });
 
 async function start() {
-  if (USE_GITHUB) {
+  if (USE_FIRESTORE) {
     for (let attempt = 1; attempt <= 3 && !storageReady; attempt++) {
-      try {
-        await loadFromGitHub();
-        storageReady = true;
-        storageError = null;
-      } catch (err) {
-        storageError = err.message;
-        console.error(`DownFast storage load attempt ${attempt} failed:`, err.message);
-        if (attempt < 3) await new Promise(r => setTimeout(r, 2000 * attempt));
-      }
+      if (await ensureStorage()) break;
+      if (attempt < 3) await new Promise(r => setTimeout(r, 2000 * attempt));
     }
   } else {
     loadLocal();
   }
   server.listen(PORT, () =>
-    console.log(`DownFast listening on http://localhost:${PORT} (storage: ${USE_GITHUB ? 'github' : 'local-file'}, codes: ${Object.keys(store.codes).length})`)
+    console.log(`DownFast listening on http://localhost:${PORT} (storage: ${USE_FIRESTORE ? `firestore ${FB_PROJECT}/${FB_COLLECTION}` : 'local-file'}, codes: ${Object.keys(store.codes).length})`)
   );
 }
 
