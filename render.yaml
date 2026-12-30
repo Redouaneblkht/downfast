@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: downfast
+    runtime: node
+    plan: free
+    buildCommand: ""
+    startCommand: node server.js
+    envVars:
+      - key: DATA_DIR
+        value: /opt/render/project/src/data

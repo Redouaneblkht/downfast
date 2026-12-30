@@ -1,0 +1,8 @@
+{
+  "name": "downfast",
+  "version": "1.0.0",
+  "description": "DownFast - short numeric codes for APK download links",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}
