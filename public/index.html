@@ -31,65 +31,77 @@
 <body>
 <button class="lang" id="langBtn">EN</button>
 <div class="logo">Down<span>Fast</span> ⚡</div>
-<p class="tag" data-ar="حوّل رابط تحميل APK الطويل إلى كود رقمي قصير، وادخله في تطبيق DownFast على تلفازك أو هاتفك" data-en="Turn a long APK download link into a short numeric code, then type it in the DownFast app on your TV or phone"></p>
+<p class="tag" data-ar="حوّل رابط تحميل APK الطويل إلى كود رقمي قصير، وادخله في تطبيق DownFast على تلفازك أو هاتفك" data-en="Turn a long APK download link into a short numeric code, then type it in the DownFast app on your TV or phone" data-fr="Transformez un long lien de téléchargement APK en un code numérique court, puis saisissez-le dans l'application DownFast sur votre téléviseur ou téléphone"></p>
 
 
 <section class="card">
-  <h2 data-ar="خطوات التحميل" data-en="Download steps"></h2>
+  <h2 data-ar="خطوات التحميل" data-en="Download steps" data-fr="Étapes de téléchargement"></h2>
   <ol class="steps">
-    <li data-ar="الصق رابط تحميل APK في الخانة الأولى واضغط «ولّد الكود»" data-en="Paste the APK download link in the first box and tap Generate"></li>
-    <li data-ar="انسخ الكود الرقمي الذي يظهر" data-en="Copy the numeric code that appears"></li>
-    <li data-ar="افتح تطبيق DownFast على تلفازك أو هاتفك وأدخل الكود" data-en="Open the DownFast app on your TV or phone and enter the code"></li>
-    <li data-ar="اضغط «تحميل وتثبيت» وانتظر اكتمال التحميل، ثم اضغط «تثبيت»" data-en="Tap Download & Install, wait for 100%, then tap Install"></li>
+    <li data-ar="الصق رابط تحميل APK في الخانة الأولى واضغط «ولّد الكود»" data-en="Paste the APK download link in the first box and tap Generate" data-fr="Collez le lien de téléchargement APK dans le premier champ et appuyez sur « Générer le code »"></li>
+    <li data-ar="انسخ الكود الرقمي الذي يظهر" data-en="Copy the numeric code that appears" data-fr="Copiez le code numérique affiché"></li>
+    <li data-ar="افتح تطبيق DownFast على تلفازك أو هاتفك وأدخل الكود" data-en="Open the DownFast app on your TV or phone and enter the code" data-fr="Ouvrez l'application DownFast sur votre téléviseur ou téléphone et saisissez le code"></li>
+    <li data-ar="اضغط «تحميل وتثبيت» وانتظر اكتمال التحميل، ثم اضغط «تثبيت»" data-en="Tap Download & Install, wait for 100%, then tap Install" data-fr="Appuyez sur « Télécharger et installer », attendez 100 %, puis appuyez sur « Installer »"></li>
   </ol>
 </section>
 
 <section class="card">
-  <h2 data-ar="1) توليد كود من رابط" data-en="1) Generate a code from a link"></h2>
+  <h2 data-ar="1) توليد كود من رابط" data-en="1) Generate a code from a link" data-fr="1) Générer un code à partir d'un lien"></h2>
   <div class="row">
     <input id="urlIn" type="url" placeholder="https://example.com/app.apk" autocomplete="off">
-    <button class="go" id="genBtn" data-ar="ولّد الكود" data-en="Generate"></button>
+    <button class="go" id="genBtn" data-ar="ولّد الكود" data-en="Generate" data-fr="Générer le code"></button>
   </div>
   <div class="result" id="genResult">
     <div class="code" id="codeOut"></div>
     <div class="short" id="shortOut"></div>
-    <button class="copy" id="copyBtn" data-ar="نسخ الكود" data-en="Copy code"></button>
+    <button class="copy" id="copyBtn" data-ar="نسخ الكود" data-en="Copy code" data-fr="Copier le code"></button>
   </div>
   <p class="err" id="genErr"></p>
 </section>
 
 <section class="card">
-  <h2 data-ar="2) معرفة رابط كود" data-en="2) Look up a code"></h2>
+  <h2 data-ar="2) معرفة رابط كود" data-en="2) Look up a code" data-fr="2) Retrouver le lien d'un code"></h2>
   <div class="row">
     <input id="codeIn" inputmode="numeric" placeholder="1234567" autocomplete="off">
-    <button class="go" id="lookBtn" data-ar="ابحث" data-en="Look up"></button>
+    <button class="go" id="lookBtn" data-ar="ابحث" data-en="Look up" data-fr="Rechercher"></button>
   </div>
   <div class="result" id="lookResult"><div class="short" id="urlOut"></div></div>
   <p class="err" id="lookErr"></p>
-  <p class="hint" data-ar="يمكنك أيضًا فتح الرابط المختصر مباشرة: هذا الموقع/الكود فيعيد توجيهك إلى رابط التحميل." data-en="You can also open the short link directly: this-site/code redirects to the download link."></p>
+  <p class="hint" data-ar="يمكنك أيضًا فتح الرابط المختصر مباشرة: هذا الموقع/الكود فيعيد توجيهك إلى رابط التحميل." data-en="You can also open the short link directly: this-site/code redirects to the download link." data-fr="Vous pouvez aussi ouvrir le lien raccourci directement : ce-site/code vous redirige vers le lien de téléchargement."></p>
 </section>
 
 <footer>DownFast</footer>
 
 <script>
 const $ = id => document.getElementById(id);
-let lang = 'ar';
+function detectLang() {
+  const prefs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || ''];
+  for (const l of prefs) {
+    const p = String(l).toLowerCase();
+    if (p.startsWith('ar')) return 'ar';
+    if (p.startsWith('fr')) return 'fr';
+    if (p.startsWith('en')) return 'en';
+  }
+  return 'ar';
+}
+let lang = detectLang();
+const TITLES = { ar: 'DownFast — أكواد تحميل قصيرة', fr: 'DownFast — Codes de téléchargement courts', en: 'DownFast — Short download codes' };
 function applyLang() {
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   document.querySelectorAll('[data-ar]').forEach(el => el.textContent = el.dataset[lang]);
-  $('langBtn').textContent = lang === 'ar' ? 'EN' : 'عربي';
+  document.title = TITLES[lang];
+  $('langBtn').textContent = { ar: 'FR', fr: 'EN', en: 'عربي' }[lang];
 }
-$('langBtn').onclick = () => { lang = lang === 'ar' ? 'en' : 'ar'; applyLang(); };
+$('langBtn').onclick = () => { lang = { ar: 'fr', fr: 'en', en: 'ar' }[lang]; applyLang(); };
 applyLang();
 
 function showErr(id, msg) { const e = $(id); e.textContent = msg; e.style.display = 'block'; }
 function hide(id) { $(id).style.display = 'none'; }
 const T = {
-  badUrl: { ar: 'أدخل رابط تحميل صحيحًا يبدأ بـ http', en: 'Enter a valid http(s) download link' },
-  notFound: { ar: 'الكود غير موجود', en: 'Code not found' },
-  net: { ar: 'تعذر الاتصال بالخادم', en: 'Could not reach the server' },
-  copied: { ar: 'تم النسخ ✓', en: 'Copied ✓' },
+  badUrl: { ar: 'أدخل رابط تحميل صحيحًا يبدأ بـ http', fr: 'Saisissez un lien de téléchargement valide commençant par http', en: 'Enter a valid http(s) download link' },
+  notFound: { ar: 'الكود غير موجود', fr: 'Code introuvable', en: 'Code not found' },
+  net: { ar: 'تعذر الاتصال بالخادم', fr: 'Impossible de joindre le serveur', en: 'Could not reach the server' },
+  copied: { ar: 'تم النسخ ✓', fr: 'Copié ✓', en: 'Copied ✓' },
 };
 
 $('genBtn').onclick = async () => {
