@@ -16,6 +16,13 @@
 // links; a code is only issued after Firestore has saved it. This
 // survives Render free-plan restarts/redeploys, whose local disk is
 // wiped. Set DOWNFAST_STORAGE=local only for offline development.
+//
+// MediaFire page links (mediafire.com/file/<qkey>/...) are HTML pages,
+// not APKs: downloading one saves HTML and Android fails to parse it.
+// So a MediaFire page is resolved to its direct download*.mediafire.com
+// link before storing/returning, and resolved again on retrieval —
+// direct links carry an expiring token, and older codes may still hold
+// the page URL. Other links are stored and returned untouched.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -34,7 +41,7 @@ const FB_DOCS = `${FB_API}/projects/${encodeURIComponent(FB_PROJECT)}` +
   `/databases/(default)/documents/${encodeURIComponent(FB_COLLECTION)}`;
 
 // ---------- storage ----------
-let store = { codes: {}, byUrl: {}, nextCode: 1 };
+let store = { codes: {}, byUrl: {}, qkeys: {}, nextCode: 1 };
 let storageReady = !USE_FIRESTORE;
 let storageError = null;
 let lastSaveError = null;   // last Firestore save failure (status + message, no secrets exist)
@@ -43,6 +50,8 @@ let writePermission = null; // null until a save succeeds (true) or is refused (
 function normalize(raw) {
   if (raw && raw.codes && raw.byUrl) {
     store = raw;
+    if (!store.qkeys) store.qkeys = {};
+    for (const [code, entry] of Object.entries(store.codes)) indexQkey(code, entry.url);
     initNextCode();
     return true;
   }
@@ -78,6 +87,95 @@ function initNextCode() {
 function remember(code, url, createdAt) {
   store.codes[code] = { url, createdAt: createdAt || null, hits: 0 };
   if (!store.byUrl[url]) store.byUrl[url] = code;
+  indexQkey(code, url);
+}
+
+// MediaFire file identity, from either a page URL
+// (mediafire.com/file/<qkey>/<name>/file) or a direct URL
+// (download1234.mediafire.com/<token>/<qkey>/<name>). Lets the same
+// file keep one code even though direct-link tokens rotate.
+function mediaFireQkey(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const parts = u.pathname.split('/').filter(Boolean);
+    if (/^(www\.)?mediafire\.com$/i.test(u.hostname) && parts[0] === 'file' && parts[1]) {
+      return parts[1];
+    }
+    if (/^download\d*\.mediafire\.com$/i.test(u.hostname) && parts[1]) return parts[1];
+  } catch (_) {}
+  return null;
+}
+
+function indexQkey(code, url) {
+  const qkey = mediaFireQkey(url);
+  if (qkey && !store.qkeys[qkey]) store.qkeys[qkey] = code;
+}
+
+function isMediaFirePage(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    return /^(www\.)?mediafire\.com$/i.test(u.hostname) &&
+      u.pathname.split('/').filter(Boolean)[0] === 'file';
+  } catch (_) { return false; }
+}
+
+// Fetch the MediaFire file page and extract the direct download link
+// (the downloadButton href, a download*.mediafire.com URL). A desktop
+// user agent is required: mobile pages only expose an intermediate
+// ?dkey= link that still serves HTML. MEDIAFIRE_PAGE_BASE exists so
+// tests can point at a local mock page.
+const MF_PAGE_BASE = (process.env.MEDIAFIRE_PAGE_BASE || 'https://www.mediafire.com').replace(/\/$/, '');
+async function resolveMediaFire(rawUrl) {
+  const qkey = mediaFireQkey(rawUrl);
+  if (!qkey) return null;
+  const pageUrl = `${MF_PAGE_BASE}/file/${encodeURIComponent(qkey)}/file`;
+  const res = await fetch(pageUrl, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
+      'Accept-Language': 'en-US,en;q=0.9',
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`MediaFire page HTTP ${res.status}`);
+  const html = await res.text();
+  const candidates = [];
+  const button = html.match(/<a\b[^>]*\bid="downloadButton"[^>]*>/i);
+  if (button) {
+    const href = button[0].match(/\bhref="([^"]+)"/i);
+    if (href) candidates.push(href[1]);
+  }
+  for (const m of html.matchAll(/href="((?:https?:)?\/\/download\d*\.mediafire\.com\/[^"]+)"/gi)) {
+    candidates.push(m[1]);
+  }
+  for (let candidate of candidates) {
+    candidate = candidate.replace(/&amp;/g, '&');
+    if (candidate.startsWith('//')) candidate = 'https:' + candidate;
+    try {
+      const u = new URL(candidate);
+      if (/^download\d*\.mediafire\.com$/i.test(u.hostname)) return u.toString();
+    } catch (_) {}
+  }
+  throw new Error('MediaFire direct link not found on page');
+}
+
+// Direct links expire, so retrieval re-resolves MediaFire entries
+// (page or direct) and caches the fresh link briefly per code. If
+// resolution fails, the stored URL is returned as a last resort.
+const resolvedCache = new Map(); // code -> {url, expires}
+async function resolveEntryUrl(code, entry) {
+  if (!mediaFireQkey(entry.url)) return entry.url;
+  const cached = resolvedCache.get(code);
+  if (cached && cached.expires > Date.now()) return cached.url;
+  try {
+    const direct = await resolveMediaFire(entry.url);
+    if (direct) {
+      resolvedCache.set(code, { url: direct, expires: Date.now() + 10 * 60_000 });
+      return direct;
+    }
+  } catch (err) {
+    console.error('DownFast MediaFire resolve failed:', err.message);
+  }
+  return entry.url;
 }
 
 // ---------- Firestore REST ----------
@@ -112,7 +210,7 @@ function parseDoc(doc) {
 }
 
 async function loadFromFirestore() {
-  const fresh = { codes: {}, byUrl: {}, nextCode: 1 };
+  const fresh = { codes: {}, byUrl: {}, qkeys: {}, nextCode: 1 };
   let pageToken = '';
   do {
     const q = `?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
@@ -123,6 +221,8 @@ async function loadFromFirestore() {
       if (!entry) continue;
       fresh.codes[entry.code] = { url: entry.url, createdAt: entry.createdAt, hits: 0 };
       if (!fresh.byUrl[entry.url]) fresh.byUrl[entry.url] = entry.code;
+      const qkey = mediaFireQkey(entry.url);
+      if (qkey && !fresh.qkeys[qkey]) fresh.qkeys[qkey] = entry.code;
     }
     pageToken = (data && data.nextPageToken) || '';
   } while (pageToken);
@@ -184,15 +284,21 @@ async function fetchFromFirestore(code) {
 // Creations are serialized in-process so the same URL submitted twice
 // at once still gets one code, and numbers are allocated in order.
 let createQueue = Promise.resolve();
-function createCode(target) {
+function createCode(target, aliasUrl) {
   const run = async () => {
-    const known = store.byUrl[target];
-    if (known) return known;
+    const qkey = mediaFireQkey(aliasUrl || target);
+    const known = store.byUrl[target] || (aliasUrl && store.byUrl[aliasUrl]) ||
+      (qkey && store.qkeys[qkey]);
+    if (known) {
+      if (aliasUrl && !store.byUrl[aliasUrl]) store.byUrl[aliasUrl] = known;
+      return known;
+    }
     if (!USE_FIRESTORE) {
       let n = store.nextCode;
       while (store.codes[String(n)]) n++;
       const code = String(n);
       remember(code, target, new Date().toISOString());
+      if (aliasUrl && !store.byUrl[aliasUrl]) store.byUrl[aliasUrl] = code;
       store.nextCode = n + 1;
       saveLocal();
       return code;
@@ -204,6 +310,7 @@ function createCode(target) {
       const result = await createInFirestore(code, target);
       if (result === 'created') {
         remember(code, target, new Date().toISOString());
+        if (aliasUrl && !store.byUrl[aliasUrl]) store.byUrl[aliasUrl] = code;
         store.nextCode = candidate + 1;
         return code;
       }
@@ -212,7 +319,11 @@ function createCode(target) {
       // move on to the next number. A failed save above throws before
       // nextCode moves, so no number is burned.
       remember(result.code, result.url, result.createdAt);
-      if (result.url === target) { initNextCode(); return result.code; }
+      if (result.url === target || (qkey && mediaFireQkey(result.url) === qkey)) {
+        if (aliasUrl && !store.byUrl[aliasUrl]) store.byUrl[aliasUrl] = result.code;
+        initNextCode();
+        return result.code;
+      }
       candidate++;
       store.nextCode = candidate;
     }
@@ -320,35 +431,48 @@ const server = http.createServer((req, res) => {
         // next restart and its number could be handed to another link.
         return sendJson(res, 503, { error: 'storage_unavailable', message: 'Storage is unavailable, try again shortly.' });
       }
+      // A MediaFire page link must become its direct download link,
+      // otherwise the app downloads HTML and cannot parse it as an APK.
+      let stored = target;
+      if (isMediaFirePage(target)) {
+        try {
+          stored = await resolveMediaFire(target);
+        } catch (err) {
+          console.error('DownFast MediaFire resolve failed:', err.message);
+          return sendJson(res, 502, { error: 'mediafire_resolve_failed', message: 'Could not get the direct MediaFire download link, try again shortly.' });
+        }
+      }
       let code;
       try {
-        code = await createCode(target);
+        code = await createCode(stored, target);
       } catch (err) {
         console.error('DownFast save failed:', err.message);
         return sendJson(res, 503, { error: 'storage_unavailable', message: 'Could not save the code, try again shortly.' });
       }
       const proto = req.headers['x-forwarded-proto'] || 'http';
       const host = req.headers.host || `localhost:${PORT}`;
-      return sendJson(res, 201, { code, url: target, shortUrl: `${proto}://${host}/${code}` });
+      return sendJson(res, 201, { code, url: stored, shortUrl: `${proto}://${host}/${code}` });
     });
     return;
   }
 
   const apiMatch = pathname.match(/^\/api\/codes\/(\d{1,10})$/);
   if (apiMatch && req.method === 'GET') {
-    lookup(apiMatch[1]).then(entry => {
+    lookup(apiMatch[1]).then(async entry => {
       if (!entry) return sendJson(res, 404, { error: 'not_found', message: 'Code not found.' });
-      return sendJson(res, 200, { code: apiMatch[1], url: entry.url });
+      const url = await resolveEntryUrl(apiMatch[1], entry);
+      return sendJson(res, 200, { code: apiMatch[1], url });
     });
     return;
   }
 
   const redirectMatch = pathname.match(/^\/(\d{1,10})$/);
   if (redirectMatch && req.method === 'GET') {
-    lookup(redirectMatch[1]).then(entry => {
+    lookup(redirectMatch[1]).then(async entry => {
       if (!entry) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Code not found / الكود غير موجود'); }
       entry.hits = (entry.hits || 0) + 1; // in memory only: no write per download
-      res.writeHead(302, { Location: entry.url });
+      const url = await resolveEntryUrl(redirectMatch[1], entry);
+      res.writeHead(302, { Location: url });
       return res.end();
     });
     return;
