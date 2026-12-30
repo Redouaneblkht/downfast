@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DownFast — أكواد تحميل قصيرة</title>
+<style>
+  * { box-sizing: border-box; margin: 0; font-family: system-ui, "Segoe UI", Tahoma, sans-serif; }
+  body { min-height: 100vh; background: linear-gradient(160deg, #0b1026, #13294b 55%, #0e4d64); color: #eef4ff; display: flex; flex-direction: column; align-items: center; padding: 28px 16px 48px; }
+  .logo { font-size: 44px; font-weight: 900; letter-spacing: .5px; }
+  .logo span { color: #ffb020; }
+  .tag { opacity: .85; margin: 6px 0 26px; text-align: center; }
+  .lang { position: absolute; top: 16px; inset-inline-end: 16px; background: #ffffff22; color: #fff; border: 1px solid #ffffff44; border-radius: 999px; padding: 6px 16px; cursor: pointer; font-weight: 700; }
+  .card { width: 100%; max-width: 560px; background: #ffffff14; border: 1px solid #ffffff2a; border-radius: 20px; padding: 22px; margin-bottom: 18px; backdrop-filter: blur(6px); }
+  .card h2 { font-size: 19px; margin-bottom: 12px; }
+  .row { display: flex; gap: 10px; }
+  input { flex: 1; min-width: 0; padding: 16px 14px; border-radius: 12px; border: 1px solid #ffffff38; background: #0b102680; color: #fff; font-size: 17px; direction: ltr; text-align: left; }
+  input:focus { outline: 2px solid #ffb020; }
+  button.go { background: #ffb020; color: #1a1200; border: 0; border-radius: 12px; padding: 16px 26px; font-weight: 900; font-size: 15px; cursor: pointer; white-space: nowrap; }
+  button.go:active { transform: scale(.97); }
+  .result { margin-top: 16px; display: none; text-align: center; }
+  .code { font-size: 52px; font-weight: 900; letter-spacing: 6px; color: #ffb020; direction: ltr; }
+  .short { direction: ltr; opacity: .9; word-break: break-all; margin-top: 4px; }
+  .copy { margin-top: 12px; background: #ffffff22; color: #fff; border: 1px solid #ffffff44; border-radius: 999px; padding: 8px 20px; cursor: pointer; font-weight: 700; }
+  .err { color: #ff8a8a; margin-top: 12px; display: none; text-align: center; font-weight: 700; }
+  .steps { padding-inline-start: 22px; line-height: 2; font-size: 15px; }
+  .hint { opacity: .75; font-size: 13px; margin-top: 10px; line-height: 1.7; }
+  footer { opacity: .6; font-size: 13px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<button class="lang" id="langBtn">EN</button>
+<div class="logo">Down<span>Fast</span> ⚡</div>
+<p class="tag" data-ar="حوّل رابط تحميل APK الطويل إلى كود رقمي قصير، وادخله في تطبيق DownFast على تلفازك أو هاتفك" data-en="Turn a long APK download link into a short numeric code, then type it in the DownFast app on your TV or phone"></p>
+
+
+<section class="card">
+  <h2 data-ar="خطوات التحميل" data-en="Download steps"></h2>
+  <ol class="steps">
+    <li data-ar="الصق رابط تحميل APK في الخانة الأولى واضغط «ولّد الكود»" data-en="Paste the APK download link in the first box and tap Generate"></li>
+    <li data-ar="انسخ الكود الرقمي الذي يظهر" data-en="Copy the numeric code that appears"></li>
+    <li data-ar="افتح تطبيق DownFast على تلفازك أو هاتفك وأدخل الكود" data-en="Open the DownFast app on your TV or phone and enter the code"></li>
+    <li data-ar="اضغط «تحميل وتثبيت» وانتظر اكتمال التحميل، ثم اضغط «تثبيت»" data-en="Tap Download & Install, wait for 100%, then tap Install"></li>
+  </ol>
+</section>
+
+<section class="card">
+  <h2 data-ar="1) توليد كود من رابط" data-en="1) Generate a code from a link"></h2>
+  <div class="row">
+    <input id="urlIn" type="url" placeholder="https://example.com/app.apk" autocomplete="off">
+    <button class="go" id="genBtn" data-ar="ولّد الكود" data-en="Generate"></button>
+  </div>
+  <div class="result" id="genResult">
+    <div class="code" id="codeOut"></div>
+    <div class="short" id="shortOut"></div>
+    <button class="copy" id="copyBtn" data-ar="نسخ الكود" data-en="Copy code"></button>
+  </div>
+  <p class="err" id="genErr"></p>
+</section>
+
+<section class="card">
+  <h2 data-ar="2) معرفة رابط كود" data-en="2) Look up a code"></h2>
+  <div class="row">
+    <input id="codeIn" inputmode="numeric" placeholder="1234567" autocomplete="off">
+    <button class="go" id="lookBtn" data-ar="ابحث" data-en="Look up"></button>
+  </div>
+  <div class="result" id="lookResult"><div class="short" id="urlOut"></div></div>
+  <p class="err" id="lookErr"></p>
+  <p class="hint" data-ar="يمكنك أيضًا فتح الرابط المختصر مباشرة: هذا الموقع/الكود فيعيد توجيهك إلى رابط التحميل." data-en="You can also open the short link directly: this-site/code redirects to the download link."></p>
+</section>
+
+<footer>DownFast</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+let lang = 'ar';
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  document.querySelectorAll('[data-ar]').forEach(el => el.textContent = el.dataset[lang]);
+  $('langBtn').textContent = lang === 'ar' ? 'EN' : 'عربي';
+}
+$('langBtn').onclick = () => { lang = lang === 'ar' ? 'en' : 'ar'; applyLang(); };
+applyLang();
+
+function showErr(id, msg) { const e = $(id); e.textContent = msg; e.style.display = 'block'; }
+function hide(id) { $(id).style.display = 'none'; }
+const T = {
+  badUrl: { ar: 'أدخل رابط تحميل صحيحًا يبدأ بـ http', en: 'Enter a valid http(s) download link' },
+  notFound: { ar: 'الكود غير موجود', en: 'Code not found' },
+  net: { ar: 'تعذر الاتصال بالخادم', en: 'Could not reach the server' },
+  copied: { ar: 'تم النسخ ✓', en: 'Copied ✓' },
+};
+
+$('genBtn').onclick = async () => {
+  hide('genErr'); hide('genResult');
+  try {
+    const r = await fetch('/api/codes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: $('urlIn').value.trim() }) });
+    const d = await r.json();
+    if (!r.ok) return showErr('genErr', d.error === 'invalid_url' ? T.badUrl[lang] : (d.message || T.net[lang]));
+    $('codeOut').textContent = d.code;
+    $('shortOut').textContent = d.shortUrl;
+    $('genResult').style.display = 'block';
+  } catch (_) { showErr('genErr', T.net[lang]); }
+};
+
+$('copyBtn').onclick = async () => {
+  try { await navigator.clipboard.writeText($('codeOut').textContent); $('copyBtn').textContent = T.copied[lang]; } catch (_) {}
+};
+
+$('lookBtn').onclick = async () => {
+  hide('lookErr'); hide('lookResult');
+  const code = $('codeIn').value.trim();
+  try {
+    const r = await fetch('/api/codes/' + encodeURIComponent(code));
+    const d = await r.json();
+    if (!r.ok) return showErr('lookErr', T.notFound[lang]);
+    $('urlOut').innerHTML = '';
+    const a = document.createElement('a');
+    a.href = d.url; a.textContent = d.url; a.style.color = '#ffb020';
+    $('urlOut').appendChild(a);
+    $('lookResult').style.display = 'block';
+  } catch (_) { showErr('lookErr', T.net[lang]); }
+};
+$('urlIn').addEventListener('keydown', e => { if (e.key === 'Enter') $('genBtn').click(); });
+$('codeIn').addEventListener('keydown', e => { if (e.key === 'Enter') $('lookBtn').click(); });
+</script>
+</body>
+</html>
