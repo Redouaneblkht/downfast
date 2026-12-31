@@ -31,6 +31,7 @@ const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'codes.json');
 const INDEX_FILE = path.join(__dirname, 'public', 'index.html');
+const PRIVACY_FILE = path.join(__dirname, 'public', 'privacy.html');
 const MAX_URL_LENGTH = 2048;
 
 const FB_PROJECT = process.env.FIREBASE_PROJECT_ID || 'ibo-plus-f8fb6';
@@ -391,6 +392,15 @@ const server = http.createServer((req, res) => {
   if (pathname === '/' && req.method === 'GET') {
     fs.readFile(INDEX_FILE, (err, data) => {
       if (err) { res.writeHead(500); return res.end('index missing'); }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(data);
+    });
+    return;
+  }
+
+  if ((pathname === '/privacy' || pathname === '/privacy.html') && req.method === 'GET') {
+    fs.readFile(PRIVACY_FILE, (err, data) => {
+      if (err) { res.writeHead(500); return res.end('privacy missing'); }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(data);
     });
